@@ -84,8 +84,8 @@ Earshot sends microphone audio only over a connected voice session when voice ch
 and push-to-talk, whisper, or voice activation is active. The mic test plays back locally and does not start
 transmission on its own.
 
-**This version does not host voice on Horizon dedicated servers.** It can still join servers running Simple Voice Chat.
-Earshot 1.x could host voice on a dedicated server and listened on UDP port 24454 on all interfaces by default.
+**Earshot is client only: it joins voice servers but hosts none.** Earshot 1.x could host voice on a Horizon dedicated
+server (UDP port 24454); that code was removed in 2.1.5, since this client-only mod never ran it.
 
 ## Install
 
@@ -121,10 +121,6 @@ where nothing it uses changed.
 **Tested on Windows.** macOS should work but is untested. On Linux the launcher refuses it: Earshot's audio library (cpal) uses ALSA there,
 which the game links too, and a mod may not link a second copy. A Linux version is being worked on.
 
-The voice server for Horizon dedicated servers needs a hook the mod API doesn't have yet (a player's custom payloads
-on the server); it used a game patch that stopped compiling after Horizon's gameplay split
-([horizon-rust/horizon#18462](https://github.com/horizon-rust/horizon/issues/18462), since fixed in the launcher), so it
-is off in this version and comes back once that patch is tested again.
 
 ## How it works
 
@@ -133,9 +129,8 @@ is off in this version and comes back once that patch is tested again.
 | `horizon-mod.toml` | Mod manifest and Horizon build requirements |
 | `src/lib.rs` | The hooks |
 | `src/client.rs` | The voice client between hooks: keys, positions, the HUD, the name tag icons, the voice menu and its settings |
-| `src/server.rs` | Dedicated-server voice code and settings. Hosting is disabled in this release. |
 | `src/text_json.rs` | Chat lines between the mod API's text and the JSON `earshot_core::chat` rewrites |
-| `src/core` | `earshot-core`, everything that doesn't need the game: the wire format, AES-128-GCM, Opus, jitter buffer, mixing, positional audio, the voice server, the menu and the icons |
+| `src/core` | `earshot-core`, everything that doesn't need the game: the wire format, AES-128-GCM, Opus, jitter buffer, mixing, positional audio, the menu and the icons |
 | `src/core/src/opus` | opus-rs 0.1.41, vendored (see below) |
 | `PROTOCOL.md` | What Earshot knows of the voice protocol, and the capture each fact came from |
 

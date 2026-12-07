@@ -15,7 +15,6 @@
 //! - [`activation`], [`resample`]: push-to-talk / voice activation, sample-rate conversion
 //! - [`session`]: the connection's state machine (no I/O)
 //! - [`engine`]: the running voice client (UDP, threads) the game talks to
-//! - [`server`]: an SVC-compatible voice server, for Horizon dedicated servers
 //! - [`audio`]: microphone and speakers through cpal (feature `audio`)
 //! - [`dsp`]: microphone clean-up (high-pass, adaptive noise gate)
 //! - [`menu`]: the voice menu's screens; [`ui`]: the drawing primitive and icons
@@ -35,7 +34,6 @@ pub mod mixer;
 pub mod plasmo;
 pub mod plugin;
 pub mod resample;
-pub mod server;
 pub mod session;
 pub mod spatial;
 pub mod udp;

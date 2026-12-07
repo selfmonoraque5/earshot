@@ -9,12 +9,11 @@ use mod_api::{
     ClientTickPostEvent, Flow, Hooks, KeyRegistration, Registrar, RegistrationContext,
     RenderGuiPostEvent, RenderPlayerPostEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
-    ScreenRenderPostEvent, ServerHost, ServerTickEvent, SettingChangedEvent, SettingSpec,
+    ScreenRenderPostEvent, SettingChangedEvent, SettingSpec,
 };
 
 pub mod client;
 /// The voice server, also reached by the game patch.
-pub mod server;
 mod text_json;
 
 use client::ID;
@@ -143,10 +142,5 @@ impl Hooks for Earshot {
 
     fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
         if client::ours(host) && client::screen_char(event.c) { Flow::Cancel } else { Flow::Continue }
-    }
-
-    /// The server's tick: where the players are, for the voice server.
-    fn server_tick(&self, host: &mut dyn ServerHost, _: &mut ServerTickEvent<'_>) {
-        server::tick(host);
     }
 }
