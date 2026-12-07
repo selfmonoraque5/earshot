@@ -867,6 +867,10 @@ mod tests {
         fn stat(&self, _: &ConfigPath) -> Result<Option<ConfigStat>, ConfigFileError> {
             unreachable!()
         }
+
+        fn delete(&self, _: &ConfigPath) -> Result<(), ConfigFileError> {
+            unreachable!()
+        }
     }
 
     struct SettingsHost {
