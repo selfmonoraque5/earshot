@@ -212,7 +212,7 @@ pub fn name_uuid(name: &str) -> Uuid {
 /// The RSA key pair a connection proves itself with: the public half goes to the server, which
 /// encrypts the audio key with it.
 pub struct KeyPair {
-    private: rsa::RsaPrivateKey,
+    private: rsa::PrivateKey,
     /// X.509 SubjectPublicKeyInfo, DER, as Java's `PublicKey.getEncoded` gives it.
     pub public_der: Vec<u8>,
 }
@@ -220,15 +220,15 @@ pub struct KeyPair {
 impl KeyPair {
     pub fn generate(bits: usize) -> Result<Self, String> {
         use rsa::pkcs8::EncodePublicKey;
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, bits).map_err(|e| e.to_string())?;
+        let mut rng = getrandom::SysRng;
+        let private = rsa::PrivateKey::new(&mut rng, bits).map_err(|e| e.to_string())?;
         let public_der = private.to_public_key().to_public_key_der().map_err(|e| e.to_string())?.as_bytes().to_vec();
         Ok(Self { private, public_der })
     }
 
     /// `Cipher.getInstance("RSA")`: PKCS#1 v1.5 padding.
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        self.private.decrypt(rsa::Pkcs1v15Encrypt, data).map_err(|e| e.to_string())
+        self.private.pkcs1v15_decrypt(data).map_err(|e| e.to_string())
     }
 }
 
@@ -842,8 +842,8 @@ pub(crate) mod fake_server {
     /// Seals `aes_key` to the client's public key, as the server does.
     pub fn seal_key(public_der: &[u8], aes_key: &[u8]) -> Vec<u8> {
         use rsa::pkcs8::DecodePublicKey;
-        let public = rsa::RsaPublicKey::from_public_key_der(public_der).unwrap();
-        public.encrypt(&mut rsa::rand_core::OsRng, rsa::Pkcs1v15Encrypt, aes_key).unwrap()
+        let public = rsa::PublicKey::from_public_key_der(public_der).unwrap();
+        public.pkcs1v15_encrypt(aes_key).unwrap()
     }
 }
 
@@ -918,9 +918,9 @@ mod tests {
 
         // The config, with the audio key sealed to our public key.
         use rsa::pkcs8::DecodePublicKey;
-        let public = rsa::RsaPublicKey::from_public_key_der(&key.public_der).unwrap();
+        let public = rsa::PublicKey::from_public_key_der(&key.public_der).unwrap();
         let aes_key = [3u8; 16];
-        let sealed = public.encrypt(&mut rsa::rand_core::OsRng, rsa::Pkcs1v15Encrypt, &aes_key).unwrap();
+        let sealed = public.pkcs1v15_encrypt(&aes_key).unwrap();
         let out = p.on_tcp(&config_packet(&id(1), &sealed), Some(&key), "mc.example", 30);
         assert_eq!(out, vec![Do::Ready { codec: Codec::Voip, mtu: 1024, distance: 16 }]);
         assert!(p.connected());
