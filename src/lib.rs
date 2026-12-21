@@ -1,7 +1,6 @@
-//! Earshot on Horizon's mod API: proximity voice chat compatible with Simple Voice Chat
-//! servers, and an SVC-compatible voice server on a Horizon dedicated server. The hooks
-//! here feed `client` (the voice client, HUD, name tag icons and the voice menu) and
-//! `server`; everything that doesn't need the game is in `earshot_core`.
+//! Earshot on Horizon's mod API: proximity voice chat for servers running Simple Voice Chat
+//! or Plasmo Voice. The hooks here feed `client` (the voice client, HUD, name tag icons and
+//! the voice menu); everything that doesn't need the game is in `earshot_core`.
 //!
 //! Earshot is an independent project, not affiliated with Simple Voice Chat.
 use mod_api::{
@@ -13,7 +12,6 @@ use mod_api::{
 };
 
 pub mod client;
-/// The voice server, also reached by the game patch.
 mod text_json;
 
 use client::ID;

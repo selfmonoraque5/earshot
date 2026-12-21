@@ -14,7 +14,7 @@ use earshot_core::plugin;
 use earshot_core::spatial::Listener;
 use earshot_core::ui::{self, Draw, MicState};
 use earshot_core::wire::Uuid;
-use mod_api::{ClientHost, ConfigPath, Corner, Corners, DrawContext, Host, Identifier, ServerboundPlayPacket};
+use mod_api::{ClientHost, ConfigPath, Corner, Corners, DrawContext, Host, Identifier, SendPacketError, ServerboundPlayPacket};
 
 pub const ID: &str = "earshot";
 
@@ -64,6 +64,8 @@ struct State {
     /// The menu key was pressed on the menu: it closes on the next tick (closing a screen
     /// needs the tick's host).
     close_menu: bool,
+    /// Plugin messages the game couldn't send yet because the connection was between servers.
+    held: Held,
 }
 
 thread_local! {
@@ -155,6 +157,7 @@ fn load(host: &dyn ClientHost) -> State {
         file,
         entities: HashMap::new(),
         close_menu: false,
+        held: Held::default(),
     }
 }
 
@@ -232,14 +235,66 @@ pub fn payload_body(channel: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends what the voice client wants to say over the game connection.
+/// How long a plugin message waits for the connection to be back in play. A proxy's switch to
+/// another server sends that server's `minecraft:register` while the connection is still
+/// reconfiguring (issue #3), and Simple Voice Chat's `force_voice_chat` waits 10 s by default
+/// for the answer.
+const HOLD_MS: u64 = 10_000;
+
+/// Plugin messages that couldn't go out because the connection wasn't in play (a proxy moving
+/// the player to another server), sent again on the next ticks, in order.
+#[derive(Default)]
+struct Held {
+    messages: Vec<(&'static str, Vec<u8>)>,
+    /// When the oldest one was held.
+    since: Option<u64>,
+}
+
+impl Held {
+    /// Held messages first, then the new ones; held ones older than [`HOLD_MS`] are dropped.
+    fn take(&mut self, now: u64, new: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = std::mem::take(&mut self.messages);
+        if self.since.take().is_some_and(|since| now.saturating_sub(since) > HOLD_MS) {
+            eprintln!("[earshot] dropped {} plugin message(s): the connection wasn't back in play", out.len());
+            out.clear();
+        }
+        out.extend(new);
+        out
+    }
+
+    /// A message the game refused while not in play: it waits for the next try.
+    fn hold(&mut self, now: u64, message: (&'static str, Vec<u8>)) {
+        self.since.get_or_insert(now);
+        self.messages.push(message);
+    }
+}
+
+/// Sends what the voice client wants to say over the game connection. A message refused
+/// because the connection is between servers waits and goes out once it's back in play.
 pub fn flush(host: &mut dyn ClientHost) {
-    let Some(out) = with_existing(|s| s.client.take_outgoing()) else { return };
+    let now = host.millis();
+    let Some(out) = with_existing(|s| {
+        let new = s.client.take_outgoing();
+        s.held.take(now, new)
+    }) else {
+        return;
+    };
     let Ok(id) = Identifier::parse("minecraft:custom_payload") else { return };
-    for (channel, data) in out {
+    let mut out = out.into_iter();
+    while let Some((channel, data)) = out.next() {
         let packet = ServerboundPlayPacket::new(id.clone(), payload_body(channel, &data));
-        if let Err(e) = host.send_packet(packet) {
-            eprintln!("[earshot] couldn't send {channel}: {e:?}");
+        match host.send_packet(packet) {
+            Ok(()) => {}
+            Err(SendPacketError::NotInPlay) => {
+                // Keep this one and the rest, in order, for the next tick.
+                let _ = with_existing(|s| {
+                    s.held.hold(now, (channel, data));
+                    for rest in out.by_ref() {
+                        s.held.hold(now, rest);
+                    }
+                });
+            }
+            Err(e) => eprintln!("[earshot] couldn't send {channel}: {e:?}"),
         }
     }
 }
@@ -418,6 +473,7 @@ pub fn disconnecting() {
         let _ = s.menu.release();
         s.client.disconnect();
         s.entities.clear();
+        s.held = Held::default();
     });
 }
 
@@ -844,6 +900,28 @@ pub fn screen_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{Held, HOLD_MS};
+
+    #[test]
+    fn held_messages_go_first_in_order() {
+        let mut held = Held::default();
+        held.hold(1_000, ("minecraft:register", vec![1]));
+        held.hold(1_000, ("voicechat:request_secret", vec![2]));
+        let out = held.take(3_000, vec![("voicechat:update_state", vec![3])]);
+        assert_eq!(out, [("minecraft:register", vec![1]), ("voicechat:request_secret", vec![2]), ("voicechat:update_state", vec![3])]);
+        assert!(held.take(3_050, vec![]).is_empty(), "sent once");
+    }
+
+    #[test]
+    fn held_messages_expire() {
+        let mut held = Held::default();
+        held.hold(1_000, ("voicechat:request_secret", vec![2]));
+        assert!(held.take(1_000 + HOLD_MS + 1, vec![]).is_empty());
+        // A new hold starts a new wait.
+        held.hold(20_000, ("voicechat:request_secret", vec![2]));
+        assert_eq!(held.take(20_000 + HOLD_MS, vec![]).len(), 1);
+    }
+
     use super::*;
     use mod_api::prelude::{ConfigClientHost, ConfigHost};
     use mod_api::{ConfigEntry, ConfigFileError, ConfigFiles, ConfigStat};

@@ -1,6 +1,6 @@
 [package]
 name = "earshot-core"
-version = "2.1.6"
+version = "2.1.7"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT AND BSD-3-Clause"   # our code MIT; src/opus/ is opus-rs (BSD-3-Clause, see COPYING-opus-rs)
@@ -12,7 +12,8 @@ publish = false
 [dependencies]
 aes = "0.8"        # MIT OR Apache-2.0: the AES block cipher; GCM is built on it in src/crypto.rs
 cpal = "0.16"      # Apache-2.0: microphone and speakers
-getrandom = { version = "0.4", features = ["sys_rng", "wasm_js"] }  # MIT OR Apache-2.0: random nonces and the RSA key generator's RNG (wasm_js matches the game's lock)
+getrandom = { version = "0.4", features = ["sys_rng", "wasm_js"] }  # MIT OR Apache-2.0: random nonces, IVs and RSA keys (features match the game's lock)
 serde_json = "1"   # MIT OR Apache-2.0: reading chat lines' JSON (src/chat.rs)
 md-5 = "0.11"      # MIT OR Apache-2.0: Plasmo Voice activation ids (Java name UUIDs, src/plasmo.rs)
-rsa = { version = "0.10", features = ["pkcs1v15"] }  # MIT OR Apache-2.0: the RSA key Plasmo Voice seals its audio key with (src/plasmo.rs)
+num-bigint = "0.4"  # MIT OR Apache-2.0: the big numbers of the RSA key Plasmo Voice seals its audio key with (src/rsa.rs)
+num-traits = { version = "0.2", features = ["libm"] }  # MIT OR Apache-2.0: num-bigint's traits (libm as the game has it)

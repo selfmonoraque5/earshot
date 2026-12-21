@@ -119,6 +119,8 @@ pub struct Secret {
     pub groups_enabled: bool,
     /// Where to send UDP: `host`, `host:port`, or empty (then the game server's host and `server_port`).
     pub voice_host: String,
+    /// Whether the server allows recording voice. Read because it is part of the message;
+    /// Earshot records nothing, so nothing checks it.
     pub recording_allowed: bool,
 }
 

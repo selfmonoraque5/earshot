@@ -89,7 +89,7 @@ server (UDP port 24454); that code was removed in 2.1.5, since this client-only 
 
 ## Install
 
-Made for Horizon **Nightly 2026-12-13 · 7ec3f5b**.
+Made for Horizon **Nightly 2026-12-20 · c666da0**.
 It uses only the mod API, so the launcher also builds it on later Horizon builds where nothing it uses
 changed.
 
@@ -147,14 +147,14 @@ Shipped in the mod. The crates.io versions are pinned in the mod's `Cargo.lock`,
 | [opus-rs](https://github.com/restsend/opus-rs) | 0.1.41 | BSD-3-Clause (© restsend.com; © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon) | Vendored source in `src/core/src/opus/`, license in `COPYING-opus-rs`; adapted module paths and attributes, enabled the upstream default `std` and `heap` code, and removed the packet-loss audio trace |
 | [aes](https://crates.io/crates/aes) | 0.8.4 | MIT OR Apache-2.0 | AES block cipher; GCM is our own code on top of it |
 | [getrandom](https://crates.io/crates/getrandom) | 0.4.4 | MIT OR Apache-2.0 | Random nonces, and randomness for the Plasmo Voice RSA key |
-| [rsa](https://crates.io/crates/rsa) | 0.10.0 | MIT OR Apache-2.0 | The RSA key Plasmo Voice seals its audio key with |
+| [num-bigint](https://crates.io/crates/num-bigint) | 0.4.8 | MIT OR Apache-2.0 | Big numbers for the RSA key Plasmo Voice seals its audio key with (Earshot's own RSA, `src/core/src/rsa.rs`) |
 | [md-5](https://crates.io/crates/md-5) | 0.11.0 | MIT OR Apache-2.0 | Plasmo Voice activation ids (Java name UUIDs) |
 | [cpal](https://crates.io/crates/cpal) | 0.16.0 | Apache-2.0 | Microphone and speakers |
 | [serde_json](https://crates.io/crates/serde_json) | 1.0 | MIT OR Apache-2.0 | Reading chat lines' JSON (group invites) |
 | cpal's platform backends (windows, alsa, coreaudio/objc2, jni/ndk, wasm-bindgen…) | | MIT, Apache-2.0, BSD, Zlib, Unlicense, Unicode-3.0 | Transitive; every crate listed below |
 | cipher 0.4.4, crypto-common 0.1.7, inout 0.1.4, cpufeatures 0.2.17, cfg-if 1.0.5, typenum 1.20.1 | | MIT OR Apache-2.0 | Transitive, via aes / getrandom |
 | serde, serde_core, itoa, zmij | | MIT OR Apache-2.0 (zmij: MIT) | Transitive, via serde_json |
-| crypto-bigint, digest, sha2, pkcs1, pkcs8, spki, der, const-oid, signature, zeroize and their helpers | | MIT OR Apache-2.0 | Transitive, via rsa / md-5; every crate listed below |
+| digest, num-integer, num-traits, libm and their helpers | | MIT OR Apache-2.0 | Transitive, via md-5 / num-bigint; every crate listed below |
 | generic-array 0.14.7 | | MIT | Transitive, via aes |
 | version_check 0.9.5 | | MIT OR Apache-2.0 | Build-time only (generic-array) |
 | libc, r-efi | | MIT OR Apache-2.0 (each also offers others) | Transitive via getrandom, other platforms only (Unix, UEFI) |
@@ -171,44 +171,39 @@ it under MIT or Apache-2.0.
 | aes | 0.8.4 | MIT OR Apache-2.0 |
 | alsa | 0.9.1 | Apache-2.0/MIT |
 | alsa-sys | 0.3.1 | MIT |
-| autocfg | 1.5.1 | Apache-2.0 OR MIT |
-| base16ct | 1.0.0 | Apache-2.0 OR MIT |
-| base64ct | 1.8.3 | Apache-2.0 OR MIT |
+| autocfg | 1.5.2 | Apache-2.0 OR MIT |
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.2 | MIT OR Apache-2.0 |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 |
+| bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
+| bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT |
 | bytes | 1.12.2 | MIT |
 | cesu8 | 1.1.0 | Apache-2.0/MIT |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
-| cmov | 0.5.4 | Apache-2.0 OR MIT |
 | combine | 4.6.10 | MIT |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | coreaudio-rs | 0.13.0 | MIT/Apache-2.0 |
 | cpal | 0.16.0 | Apache-2.0 |
-| cpubits | 0.1.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
-| cpufeatures | 0.3.2 | MIT OR Apache-2.0 |
-| crypto-bigint | 0.7.12 | Apache-2.0 OR MIT |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 |
-| crypto-primes | 0.7.2 | Apache-2.0 OR MIT |
-| ctutils | 0.4.9 | Apache-2.0 OR MIT |
 | dasp_sample | 0.11.0 | MIT OR Apache-2.0 |
-| der | 0.8.3 | Apache-2.0 OR MIT |
 | digest | 0.11.3 | MIT OR Apache-2.0 |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
+| errno | 0.3.15 | MIT OR Apache-2.0 |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 |
 | generic-array | 0.14.7 | MIT |
+| getrandom | 0.2.17 | MIT OR Apache-2.0 |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 |
+| glam | 0.30.10 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
-| hmac | 0.13.0 | MIT OR Apache-2.0 |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 |
-| indexmap | 2.14.2 | Apache-2.0 OR MIT |
+| indexmap | 2.15.0 | Apache-2.0 OR MIT |
 | inout | 0.1.4 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | jni | 0.21.1 | MIT/Apache-2.0 |
@@ -217,14 +212,19 @@ it under MIT or Apache-2.0.
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
+| libm | 0.2.16 | MIT |
+| linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | log | 0.4.35 | MIT OR Apache-2.0 |
+| lz4_flex | 0.14.2 | MIT |
 | mach2 | 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | md-5 | 0.11.0 | MIT OR Apache-2.0 |
 | memchr | 2.8.4 | Unlicense OR MIT |
 | ndk | 0.9.0 | MIT OR Apache-2.0 |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
+| num-bigint | 0.4.8 | MIT OR Apache-2.0 |
 | num-derive | 0.4.2 | MIT OR Apache-2.0 |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
@@ -235,40 +235,45 @@ it under MIT or Apache-2.0.
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-encode | 4.1.0 | MIT |
 | objc2-foundation | 0.3.2 | MIT |
-| pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT |
+| phf | 0.11.3 | MIT |
+| phf_codegen | 0.11.3 | MIT |
+| phf_generator | 0.11.3 | MIT |
+| phf_shared | 0.11.3 | MIT |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
-| pkcs1 | 0.8.0 | Apache-2.0 OR MIT |
-| pkcs8 | 0.11.0 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
+| ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| rand | 0.8.8 | MIT OR Apache-2.0 |
+| rand_chacha | 0.3.1 | MIT OR Apache-2.0 |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
-| rsa | 0.10.0 | MIT OR Apache-2.0 |
+| rand_core | 0.6.4 | MIT OR Apache-2.0 |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
 | serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde_core | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
-| serdect | 0.4.3 | Apache-2.0 OR MIT |
-| sha2 | 0.11.3 | MIT OR Apache-2.0 |
-| signature | 3.0.0 | Apache-2.0 OR MIT |
+| siphasher | 1.0.5 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
-| spki | 0.8.1 | Apache-2.0 OR MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.10 | MIT OR Apache-2.0 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
 | tokio | 1.54.2 | MIT |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
-| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 |
+| toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| unicode_names2 | 2.0.0 | (MIT OR Apache-2.0) AND Unicode-DFS-2016 |
+| unicode_names2_generator | 2.0.0 | MIT OR Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
 | walkdir | 2.5.1 | Unlicense/MIT |
+| wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 |
 | wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 |
@@ -300,7 +305,8 @@ it under MIT or Apache-2.0.
 | windows_x86_64_msvc | 0.42.2 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
 | winnow | 1.0.5 | MIT |
-| zeroize | 1.9.2 | Apache-2.0 OR MIT |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zmij | 1.0.23 | MIT |
 
 </details>

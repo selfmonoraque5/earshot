@@ -34,6 +34,7 @@ pub mod mixer;
 pub mod plasmo;
 pub mod plugin;
 pub mod resample;
+pub mod rsa;
 pub mod session;
 pub mod spatial;
 pub mod udp;
