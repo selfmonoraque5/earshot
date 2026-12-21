@@ -197,7 +197,7 @@ where
                     q.drain(..excess);
                 }
             },
-            |e| eprintln!("[earshot] microphone error: {e}"),
+            |e| crate::note!("microphone error: {e}"),
             None,
         )
         .map_err(|e| e.to_string())
@@ -252,7 +252,7 @@ where
                     }
                 }
             },
-            |e| eprintln!("[earshot] speaker error: {e}"),
+            |e| crate::note!("speaker error: {e}"),
             None,
         )
         .map_err(|e| e.to_string())

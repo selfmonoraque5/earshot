@@ -44,8 +44,12 @@ impl Hooks for Earshot {
         client::flush(host);
     }
 
-    /// Every play packet from the server: SVC's plugin messages go to the voice client.
+    /// Every play packet from the server: a login starts voice over, and the voice mods' plugin
+    /// messages go to the voice client.
     fn client_packet(&self, host: &mut dyn ClientHost, event: &mut ClientPacketEvent<'_>) {
+        if event.packet.id.namespace() == "minecraft" && event.packet.id.path() == "login" {
+            client::logged_in();
+        }
         let Some(payload) = &event.packet.custom_payload else { return };
         let server = host.client_session().client_server().and_then(|c| c.address).unwrap_or_default();
         client::plugin_message(host, &payload.channel, &payload.data, &server);
@@ -61,8 +65,8 @@ impl Hooks for Earshot {
         client::tick(host);
     }
 
-    fn client_player_logging_out(&self, _: &mut dyn ClientHost, _: &mut ClientPlayerLoggingOutEvent) {
-        client::disconnecting();
+    fn client_player_logging_out(&self, host: &mut dyn ClientHost, _: &mut ClientPlayerLoggingOutEvent) {
+        client::disconnecting(&*host);
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {

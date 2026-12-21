@@ -110,6 +110,12 @@ Earshot 2.0 is made for Horizon's mod API. Its menu settings and player volumes 
 game's `horizon-mod-data/earshot/` folder, so they start from the defaults again once: the 1.x settings files aren't
 read.
 
+## Reporting a problem
+
+Earshot keeps a log of its voice connection in `earshot.log`, beside `client.txt` in that folder (from 2.1.8). It starts
+again with each game start, and its times are UTC. Attach it to a report, and look through it first: it names the voice
+server's address, and with debug info on, the server's voice chat lines too.
+
 ## Compatibility
 
 A native mod on Horizon's mod API (`horizon-mod.toml`, `[native]`). Everything on the client goes through the mod
@@ -128,6 +134,7 @@ which the game links too, and a mod may not link a second copy. A Linux version 
 |---|---|
 | `horizon-mod.toml` | Mod manifest and Horizon build requirements |
 | `src/lib.rs` | The hooks |
+| `src/core/src/logfile.rs` | Earshot's own log, `earshot.log` |
 | `src/client.rs` | The voice client between hooks: keys, positions, the HUD, the name tag icons, the voice menu and its settings |
 | `src/text_json.rs` | Chat lines between the mod API's text and the JSON `earshot_core::chat` rewrites |
 | `src/core` | `earshot-core`, everything that doesn't need the game: the wire format, AES-128-GCM, Opus, jitter buffer, mixing, positional audio, the menu and the icons |

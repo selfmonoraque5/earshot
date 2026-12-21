@@ -177,6 +177,10 @@ struct Inner {
     udp_unreadable: u64,
     /// Hear our own microphone (the settings' mic test): opens the sound card even with no voice server.
     mic_test: bool,
+    /// The last `minecraft:register` that named a voice channel, and when it came.
+    voice_register: Option<(u64, Vec<u8>)>,
+    /// One heard just before a login, answered at this time unless the new server sends its own.
+    register_again: Option<(u64, Vec<u8>)>,
     /// Our group and its other members as last seen, to chime when they change.
     group_view: crate::chime::GroupView,
 }
@@ -281,6 +285,8 @@ impl VoiceClient {
             udp_types: [0; 256],
             udp_unreadable: 0,
             mic_test: false,
+            voice_register: None,
+            register_again: None,
             group_view: None,
         };
         let shared = Arc::new(Shared { inner: Mutex::new(inner), stop: AtomicBool::new(false), start: Instant::now() });
@@ -298,15 +304,7 @@ impl VoiceClient {
         let mut inner = self.shared.lock();
         let mut event = None;
         let actions = if channel == plugin::MINECRAFT_REGISTER {
-            let channels = plugin::decode_register(data);
-            // A Plasmo Voice server: say we have the mod, and it asks for our player info.
-            if channels.iter().any(|c| c == plasmo::CHANNEL) {
-                inner.plasmo_server = true;
-                // Plasmo Voice takes over: a whisper key held until now stops counting.
-                inner.whisper_down = false;
-                plasmo_register(&mut inner);
-            }
-            inner.session.on_server_register(&channels, now)
+            on_register(&mut inner, data, now)
         } else if channel == plasmo::CHANNEL {
             // Voice chat off: nothing is negotiated or answered (the server asks again later).
             if !inner.session.disabled {
@@ -378,7 +376,7 @@ impl VoiceClient {
                     vec![]
                 }
                 Some(Err(e)) => {
-                    eprintln!("[earshot] couldn't read {channel}: {e}");
+                    crate::note!("couldn't read {channel}: {e}");
                     vec![]
                 }
                 // `state`/`states`/groups: not needed for proximity voice yet.
@@ -401,6 +399,11 @@ impl VoiceClient {
         // (`whispering` checks again where it's used).
         inner.whisper_down = whisper_down && inner.plasmo.is_none() && !inner.plasmo_server;
         plasmo_resume(&mut inner);
+        let now = self.shared.now();
+        if let Some((_, data)) = inner.register_again.take_if(|(due, _)| now >= *due) {
+            let actions = on_register(&mut inner, &data, now);
+            run_actions(&mut inner, actions);
+        }
     }
 
     /// Our own player, from the game.
@@ -585,6 +588,21 @@ impl VoiceClient {
         }
     }
 
+    /// A play login: the game is on a new server, also when a proxy switched it without leaving
+    /// (issue #3). Voice starts over, whatever state it was in: a session belongs to the server
+    /// before, and a key asked for before the login may never be answered.
+    ///
+    /// The new server's own `minecraft:register` follows and starts the handshake. A proxy may
+    /// send one just before the login instead; that one counts if no other comes.
+    pub fn on_login(&self) {
+        let now = self.shared.now();
+        crate::note!("login: voice starts over (it was {:?})", self.shared.lock().session.phase);
+        let early = self.shared.lock().voice_register.take();
+        self.disconnect();
+        self.shared.lock().register_again =
+            early.filter(|(heard, _)| now.saturating_sub(*heard) <= EARLY_REGISTER_MS).map(|(_, data)| (now + REGISTER_WAIT_MS, data));
+    }
+
     /// Left the server: forget the session (the on/off choice stays).
     pub fn disconnect(&self) {
         let mut inner = self.shared.lock();
@@ -594,6 +612,8 @@ impl VoiceClient {
         inner.plasmo_server = false;
         inner.plasmo_registered = false;
         inner.plasmo_resume = false;
+        inner.voice_register = None;
+        inner.register_again = None;
         inner.reset_capture();
         inner.socket = None;
         inner.target = None;
@@ -671,7 +691,41 @@ impl Drop for VoiceClient {
     }
 }
 
+/// How long before a login a `minecraft:register` may come and still be about the new server
+/// (issue #3: a proxy sent it 126 ms before).
+const EARLY_REGISTER_MS: u64 = 5_000;
+/// How long after a login the new server's own `minecraft:register` is waited for (issue #3: it
+/// came 30 to 40 ms after).
+const REGISTER_WAIT_MS: u64 = 2_000;
+
+/// The server's `minecraft:register`: starts the handshake of the voice mod it names.
+fn on_register(inner: &mut Inner, data: &[u8], now: u64) -> Vec<Action> {
+    let channels = plugin::decode_register(data);
+    let plasmo = channels.iter().any(|c| c == plasmo::CHANNEL);
+    if plasmo || plugin::server_has_voice(&channels) {
+        inner.voice_register = Some((now, data.to_vec()));
+        inner.register_again = None;
+    }
+    // A Plasmo Voice server: say we have the mod, and it asks for our player info.
+    if plasmo {
+        inner.plasmo_server = true;
+        // Plasmo Voice takes over: a whisper key held until now stops counting.
+        inner.whisper_down = false;
+        plasmo_register(inner);
+    }
+    let actions = inner.session.on_server_register(&channels, now);
+    if plugin::server_has_voice(&channels) {
+        if actions.is_empty() {
+            crate::note!("the server registers voice chat again (now {:?})", inner.session.phase);
+        } else {
+            crate::note!("the server has voice chat: asking for a key");
+        }
+    }
+    actions
+}
+
 fn on_secret(inner: &mut Inner, secret: Secret, game_host: &str, now: u64) -> Vec<Action> {
+    crate::note!("the server sent a voice key");
     let (host, port) = secret.udp_target(game_host);
     inner.target = Some((Owner::Svc, host, port));
     inner.socket = None;
@@ -687,7 +741,7 @@ fn on_secret(inner: &mut Inner, secret: Secret, game_host: &str, now: u64) -> Ve
     inner.encoder = match Encoder::new(secret.codec) {
         Ok(e) => Some(e),
         Err(e) => {
-            eprintln!("[earshot] {e}");
+            crate::note!("{e}");
             None
         }
     };
@@ -701,9 +755,9 @@ fn run_actions(inner: &mut Inner, actions: Vec<Action>) {
         match action {
             Action::Plugin { channel, data } => inner.outbox.push((Owner::Svc, channel, data)),
             Action::Udp(msg) => send_udp(inner, &msg),
-            Action::Connected => eprintln!("[earshot] voice connected"),
+            Action::Connected => crate::note!("voice connected"),
             Action::Lost(why) => {
-                eprintln!("[earshot] voice: {why}");
+                crate::note!("voice: {why}");
                 inner.socket = None;
                 inner.reset_capture();
             }
@@ -731,7 +785,7 @@ fn plasmo_key_start() {
                     *next = Some(key);
                 }
             }
-            Err(e) => eprintln!("[earshot] no Plasmo Voice key: {e}"),
+            Err(e) => crate::note!("no Plasmo Voice key: {e}"),
         }
         PLASMO_KEY_MAKING.store(false, Ordering::Release);
     });
@@ -887,13 +941,13 @@ fn run_plasmo(inner: &mut Inner, todo: Vec<plasmo::Do>) {
                 inner.voice_frames_received = 0;
             }
             plasmo::Do::Ready { codec, mtu, distance } => {
-                eprintln!("[earshot] voice connected (Plasmo Voice)");
+                crate::note!("voice connected (Plasmo Voice)");
                 inner.plasmo_mtu = mtu;
                 inner.mixer.set_max_distance(distance as f64);
                 inner.encoder = match Encoder::new(codec) {
                     Ok(e) => Some(e),
                     Err(e) => {
-                        eprintln!("[earshot] {e}");
+                        crate::note!("{e}");
                         None
                     }
                 };
@@ -908,7 +962,7 @@ fn run_plasmo(inner: &mut Inner, todo: Vec<plasmo::Do>) {
                 }
             }
             plasmo::Do::Lost(why) => {
-                eprintln!("[earshot] voice: {why}");
+                crate::note!("voice: {why}");
                 // The session ends here: the next one (when the server asks again) gets a new
                 // number, a new key and the address the server gives then.
                 plasmo_retire(inner);
@@ -937,7 +991,7 @@ fn send_udp(inner: &mut Inner, msg: &Message) {
         Ok(_) => inner.udp_sent += 1,
         Err(e) => {
             if inner.udp_error.as_deref() != Some(e.as_str()) {
-                eprintln!("[earshot] sending voice: {e}");
+                crate::note!("sending voice: {e}");
             }
             inner.udp_error = Some(e);
         }
@@ -1063,7 +1117,7 @@ fn worker(shared: Arc<Shared>) {
                     }
                     match opened {
                         Ok(s) => {
-                            eprintln!("[earshot] voice server: udp {host}:{port}, from {:?}", s.local_addr());
+                            crate::note!("voice server: udp {host}:{port}");
                             inner.socket = Some((owner, s));
                             if owner == Owner::Svc {
                                 // Don't wait for the next retry: log in now.
@@ -1081,7 +1135,7 @@ fn worker(shared: Arc<Shared>) {
                             }
                         }
                         Err(e) => {
-                            eprintln!("[earshot] {e}");
+                            crate::note!("{e}");
                             inner.udp_error = Some(e.clone());
                             let actions = inner.session.fail(&e);
                             run_actions(&mut inner, actions);
@@ -1140,7 +1194,7 @@ fn worker(shared: Arc<Shared>) {
                     Err(e) => {
                         inner.udp_unreadable += 1;
                         if inner.udp_error.as_deref() != Some(e.as_str()) {
-                            eprintln!("[earshot] {e}");
+                            crate::note!("{e}");
                         }
                         inner.udp_error = Some(e);
                     }
@@ -1235,7 +1289,7 @@ fn send_mic_frame(inner: &mut Inner, mut frame: [f32; FRAME_SAMPLES]) {
     let opus = match encoder.encode(&frame, mtu) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[earshot] {e}");
+            crate::note!("{e}");
             return;
         }
     };
@@ -1270,6 +1324,91 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The channels Excubitorum's proxy and game server registered (issue #3).
+    fn svc_register() -> Vec<u8> {
+        plugin::encode_register(&[plugin::REQUEST_SECRET])
+    }
+
+    fn requests(client: &VoiceClient) -> usize {
+        client.take_outgoing().iter().filter(|(c, _)| *c == plugin::REQUEST_SECRET).count()
+    }
+
+    fn quiet_client() -> VoiceClient {
+        VoiceClient::new(Settings { use_audio_devices: false, ..Settings::default() })
+    }
+
+    #[test]
+    fn a_register_after_the_login_asks_again_though_one_was_asked_before() {
+        // Issue #3, case A: the proxy's register comes before the login, the server's after.
+        let client = quiet_client();
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &svc_register(), "host");
+        assert_eq!(requests(&client), 1);
+        client.on_login();
+        assert_eq!(client.shared.lock().session.phase, Phase::Idle);
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &svc_register(), "host");
+        assert_eq!(requests(&client), 1);
+        assert!(client.shared.lock().register_again.is_none(), "answered: nothing left to repeat");
+    }
+
+    #[test]
+    fn a_login_while_connected_starts_over() {
+        // Issue #3, case B: from the lobby to the game server, still connected to the lobby's voice.
+        let client = quiet_client();
+        {
+            let mut inner = client.shared.lock();
+            inner.session.phase = Phase::Connected { last_heard: 0 };
+            inner.session.disabled = true;
+            inner.target = Some((Owner::Svc, "lobby".into(), 1));
+        }
+        client.on_login();
+        {
+            let inner = client.shared.lock();
+            assert_eq!(inner.session.phase, Phase::Idle);
+            assert!(inner.target.is_none() && inner.socket.is_none());
+            assert!(inner.session.disabled, "the player's choice stays");
+        }
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &svc_register(), "host");
+        assert_eq!(requests(&client), 1);
+    }
+
+    #[test]
+    fn a_register_only_before_the_login_still_counts() {
+        let client = quiet_client();
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &svc_register(), "host");
+        client.on_login();
+        client.tick(None, vec![], false, false);
+        assert_eq!(requests(&client), 0, "the server's own is waited for");
+        client.shared.lock().register_again.as_mut().unwrap().0 = 0;
+        client.tick(None, vec![], false, false);
+        assert_eq!(requests(&client), 1);
+        client.tick(None, vec![], false, false);
+        assert_eq!(requests(&client), 0, "once");
+    }
+
+    #[test]
+    fn a_login_on_a_server_without_voice_asks_nothing() {
+        let client = quiet_client();
+        client.on_login();
+        assert!(client.shared.lock().register_again.is_none());
+        // Nor after leaving a server that had it.
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &svc_register(), "host");
+        client.disconnect();
+        client.on_login();
+        assert!(client.shared.lock().register_again.is_none());
+    }
+
+    #[test]
+    fn a_login_registers_plasmo_voice_again() {
+        let client = quiet_client();
+        let register = plugin::encode_register(&[plasmo::CHANNEL]);
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &register, "host");
+        assert_eq!(client.take_outgoing().len(), 1);
+        client.on_login();
+        assert!(!client.shared.lock().plasmo_server);
+        client.on_plugin(plugin::MINECRAFT_REGISTER, &register, "host");
+        assert_eq!(client.take_outgoing().len(), 1);
     }
 
     #[test]

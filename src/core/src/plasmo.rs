@@ -624,7 +624,7 @@ impl Plasmo {
         let msg = match decode_tcp(data) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("[earshot] couldn't read a Plasmo Voice message: {e}");
+                crate::note!("couldn't read a Plasmo Voice message: {e}");
                 return vec![];
             }
         };

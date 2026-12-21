@@ -35,6 +35,9 @@ pub const SETTING_DEBUG: &str = "debug";
 const MENU_PLAYER_RANGE: f64 = 48.0;
 /// The file the menu's settings and the players' volumes are kept in (the mod's data folder).
 const SETTINGS_FILE: &str = "client.txt";
+/// Earshot's log, beside it, and how often it is written at most.
+const LOG_FILE: &str = "earshot.log";
+const LOG_EVERY_MS: u64 = 1_000;
 
 struct State {
     client: VoiceClient,
@@ -66,6 +69,8 @@ struct State {
     close_menu: bool,
     /// Plugin messages the game couldn't send yet because the connection was between servers.
     held: Held,
+    /// When the log file was last written.
+    logged: u64,
 }
 
 thread_local! {
@@ -158,6 +163,7 @@ fn load(host: &dyn ClientHost) -> State {
         entities: HashMap::new(),
         close_menu: false,
         held: Held::default(),
+        logged: 0,
     }
 }
 
@@ -186,7 +192,29 @@ fn save(host: &dyn Host, s: &mut State) {
     if let Ok(path) = ConfigPath::new(SETTINGS_FILE)
         && let Err(e) = host.data_files().write(&path, (lines.join("\n") + "\n").as_bytes())
     {
-        eprintln!("[earshot] couldn't keep the settings: {e:?}");
+        earshot_core::note!("couldn't keep the settings: {e:?}");
+    }
+}
+
+/// Writes the log file if a line came since: at most every [`LOG_EVERY_MS`], or at once.
+fn write_log(host: &dyn ClientHost, at_once: bool) {
+    let now = host.millis();
+    let due = with_existing(|s| {
+        let due = at_once || now.saturating_sub(s.logged) >= LOG_EVERY_MS;
+        if due {
+            s.logged = now;
+        }
+        due
+    });
+    if due != Some(true) {
+        return;
+    }
+    let Some(text) = earshot_core::logfile::take() else { return };
+    if let Ok(path) = ConfigPath::new(LOG_FILE)
+        && let Err(e) = host.data_files().write(&path, text.as_bytes())
+    {
+        // Not a line of the log: that would be tried again each second.
+        eprintln!("[earshot] couldn't write {LOG_FILE}: {e:?}");
     }
 }
 
@@ -245,27 +273,24 @@ const HOLD_MS: u64 = 10_000;
 /// the player to another server), sent again on the next ticks, in order.
 #[derive(Default)]
 struct Held {
-    messages: Vec<(&'static str, Vec<u8>)>,
-    /// When the oldest one was held.
-    since: Option<u64>,
+    /// Each with when it was first held: that time stays however often the game refuses it.
+    messages: Vec<(u64, Message)>,
 }
 
-impl Held {
-    /// Held messages first, then the new ones; held ones older than [`HOLD_MS`] are dropped.
-    fn take(&mut self, now: u64, new: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
-        let mut out = std::mem::take(&mut self.messages);
-        if self.since.take().is_some_and(|since| now.saturating_sub(since) > HOLD_MS) {
-            eprintln!("[earshot] dropped {} plugin message(s): the connection wasn't back in play", out.len());
-            out.clear();
-        }
-        out.extend(new);
-        out
-    }
+type Message = (&'static str, Vec<u8>);
 
-    /// A message the game refused while not in play: it waits for the next try.
-    fn hold(&mut self, now: u64, message: (&'static str, Vec<u8>)) {
-        self.since.get_or_insert(now);
-        self.messages.push(message);
+impl Held {
+    /// Held messages first, then the new ones, each with the time its wait counts from; those
+    /// that waited longer than [`HOLD_MS`] are dropped.
+    fn take(&mut self, now: u64, new: Vec<Message>) -> Vec<(u64, Message)> {
+        let mut out = std::mem::take(&mut self.messages);
+        let held = out.len();
+        out.retain(|(since, _)| now.saturating_sub(*since) <= HOLD_MS);
+        if out.len() < held {
+            earshot_core::note!("dropped {} plugin message(s): the connection wasn't back in play", held - out.len());
+        }
+        out.extend(new.into_iter().map(|m| (now, m)));
+        out
     }
 }
 
@@ -281,20 +306,21 @@ pub fn flush(host: &mut dyn ClientHost) {
     };
     let Ok(id) = Identifier::parse("minecraft:custom_payload") else { return };
     let mut out = out.into_iter();
-    while let Some((channel, data)) = out.next() {
+    while let Some((since, (channel, data))) = out.next() {
         let packet = ServerboundPlayPacket::new(id.clone(), payload_body(channel, &data));
         match host.send_packet(packet) {
             Ok(()) => {}
             Err(SendPacketError::NotInPlay) => {
                 // Keep this one and the rest, in order, for the next tick.
+                if since == now {
+                    earshot_core::note!("{channel} waits: the connection is between servers");
+                }
                 let _ = with_existing(|s| {
-                    s.held.hold(now, (channel, data));
-                    for rest in out.by_ref() {
-                        s.held.hold(now, rest);
-                    }
+                    s.held.messages.push((since, (channel, data)));
+                    s.held.messages.extend(out.by_ref());
                 });
             }
-            Err(e) => eprintln!("[earshot] couldn't send {channel}: {e:?}"),
+            Err(e) => earshot_core::note!("couldn't send {channel}: {e:?}"),
         }
     }
 }
@@ -327,7 +353,7 @@ pub fn chat_line(host: &dyn ClientHost, message: &mut mod_api::Text) {
     let translated = |key: &str| host.translate(key).is_some();
     let Some(rewritten) = earshot_core::chat::rewrite(&component, &translated) else { return };
     if with_state(host, |s| s.debug) {
-        eprintln!("[earshot] voice chat line from the server: {component}");
+        earshot_core::note!("voice chat line from the server: {component}");
     }
     *message = crate::text_json::from_json(&rewritten);
 }
@@ -450,6 +476,7 @@ pub fn tick(host: &mut dyn ClientHost) {
         let _ = with_existing(|s| save(reads, s));
     }
     flush(host);
+    write_log(&*host, false);
 }
 
 /// The settings page changed: voice on or off, debug info.
@@ -464,14 +491,25 @@ pub fn page_changed(host: &dyn ClientHost, key: &str) {
     });
 }
 
+/// A play login: a new server, also when a proxy switched to it without a disconnect.
+pub fn logged_in() {
+    left_server(VoiceClient::on_login);
+}
+
 /// Before the connection closes.
-pub fn disconnecting() {
+pub fn disconnecting(host: &dyn ClientHost) {
+    left_server(VoiceClient::disconnect);
+    write_log(host, true);
+}
+
+/// The server before is gone: its keys, players and unsent messages with it.
+fn left_server(end: fn(&VoiceClient)) {
     let _ = with_existing(|s| {
         s.ptt_key.release();
         s.ptt = false;
         s.whisper = false;
         let _ = s.menu.release();
-        s.client.disconnect();
+        end(&s.client);
         s.entities.clear();
         s.held = Held::default();
     });
@@ -905,21 +943,32 @@ mod tests {
     #[test]
     fn held_messages_go_first_in_order() {
         let mut held = Held::default();
-        held.hold(1_000, ("minecraft:register", vec![1]));
-        held.hold(1_000, ("voicechat:request_secret", vec![2]));
+        held.messages = vec![(1_000, ("minecraft:register", vec![1])), (1_000, ("voicechat:request_secret", vec![2]))];
         let out = held.take(3_000, vec![("voicechat:update_state", vec![3])]);
-        assert_eq!(out, [("minecraft:register", vec![1]), ("voicechat:request_secret", vec![2]), ("voicechat:update_state", vec![3])]);
+        assert_eq!(
+            out,
+            [
+                (1_000, ("minecraft:register", vec![1])),
+                (1_000, ("voicechat:request_secret", vec![2])),
+                (3_000, ("voicechat:update_state", vec![3])),
+            ]
+        );
         assert!(held.take(3_050, vec![]).is_empty(), "sent once");
     }
 
     #[test]
-    fn held_messages_expire() {
+    fn held_messages_expire_however_often_they_are_refused() {
         let mut held = Held::default();
-        held.hold(1_000, ("voicechat:request_secret", vec![2]));
-        assert!(held.take(1_000 + HOLD_MS + 1, vec![]).is_empty());
-        // A new hold starts a new wait.
-        held.hold(20_000, ("voicechat:request_secret", vec![2]));
-        assert_eq!(held.take(20_000 + HOLD_MS, vec![]).len(), 1);
+        held.messages = held.take(1_000, vec![("voicechat:request_secret", vec![2])]);
+        // Refused again every tick until the time is up.
+        for now in (1_050..=1_000 + HOLD_MS).step_by(50) {
+            held.messages = held.take(now, vec![]);
+            assert_eq!(held.messages.len(), 1, "at {now}");
+        }
+        // A newer message has its own time.
+        held.messages = held.take(1_000 + HOLD_MS, vec![("voicechat:update_state", vec![3])]);
+        let out = held.take(1_001 + HOLD_MS, vec![]);
+        assert_eq!(out, [(1_000 + HOLD_MS, ("voicechat:update_state", vec![3]))]);
     }
 
     use super::*;
