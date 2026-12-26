@@ -4,6 +4,7 @@
 //! Everything here produces plain [`Draw`] commands in GUI pixels (or icon units); the game glue
 //! only paints them with Horizon's helpers. All icons are Earshot's own, drawn from rectangles
 //! and lines.
+use crate::wire::Uuid;
 
 /// One thing to paint. Colours are ARGB for shapes, RGB for text.
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,8 @@ pub enum Draw {
     Fill { rect: [f32; 4], argb: u32 },
     Quad { points: [[f32; 2]; 4], argb: u32 },
     Label { text: String, at: [f32; 2], rgb: u32 },
+    /// A player's face, `size` square, from the skin the game has for them.
+    Face { id: Uuid, at: [f32; 2], size: f32 },
 }
 
 /// The state the HUD microphone icon shows.
@@ -115,10 +118,10 @@ const PANEL_PAD: f32 = 3.0;
 /// Room for the speaker before each name.
 const PANEL_ICON: f32 = 10.0;
 
-/// The panel shown in the top-left corner while in a voice group: the group's name, then its
+/// The panel shown while in a voice group (top left unless the player moved it): the group's name, then its
 /// members, those talking now in white with a green speaker beside them, the others grey.
 /// `width_of` measures text in GUI pixels. Returns the panel's size and its draws, with its
-/// top-left at (0, 0): [`translate`] moves them where the panel goes.
+/// top-left at (0, 0): [`transform`] moves them where the panel goes.
 pub fn group_panel(group: &str, members: &[PanelMember], width_of: &dyn Fn(&str) -> f32) -> ([f32; 2], Vec<Draw>) {
     let title = format!("Group: {group}");
     let shown = &members[..members.len().min(PANEL_MAX_MEMBERS)];
@@ -169,17 +172,65 @@ fn small_speaker(at: [f32; 2], argb: u32) -> Vec<Draw> {
     ]
 }
 
-/// `draws` moved by `by` GUI pixels.
-pub fn translate(draws: Vec<Draw>, by: [f32; 2]) -> Vec<Draw> {
-    let p = |q: [f32; 2]| [q[0] + by[0], q[1] + by[1]];
+/// `draws` made `scale` times as big about (0, 0), then moved by `by` GUI pixels. A label's
+/// place moves with the rest; its text has to be painted at `scale` too.
+pub fn transform(draws: Vec<Draw>, by: [f32; 2], scale: f32) -> Vec<Draw> {
+    let p = |q: [f32; 2]| [q[0] * scale + by[0], q[1] * scale + by[1]];
     draws
         .into_iter()
         .map(|d| match d {
-            Draw::Fill { rect, argb } => Draw::Fill { rect: [rect[0] + by[0], rect[1] + by[1], rect[2], rect[3]], argb },
+            Draw::Fill { rect, argb } => {
+                let [x, y] = p([rect[0], rect[1]]);
+                Draw::Fill { rect: [x, y, rect[2] * scale, rect[3] * scale], argb }
+            }
             Draw::Quad { points, argb } => Draw::Quad { points: points.map(p), argb },
             Draw::Label { text, at, rgb } => Draw::Label { text, at: p(at), rgb },
+            Draw::Face { id, at, size } => Draw::Face { id, at: p(at), size: size * scale },
         })
         .collect()
+}
+
+/// The farthest the settings move a part of the HUD from its corner, in GUI pixels.
+pub const HUD_OFFSET_MAX: f64 = 400.0;
+/// The sizes the settings offer, in percent.
+pub const HUD_SIZE: (f64, f64) = (50.0, 200.0);
+
+/// Where the player wants one part of the HUD (the microphone or the group panel).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudSpot {
+    /// Off: this part isn't drawn.
+    pub shown: bool,
+    pub right: bool,
+    pub bottom: bool,
+    /// How far from its corner, towards the middle of the screen, in GUI pixels.
+    pub offset: [f32; 2],
+    pub scale: f32,
+}
+
+impl HudSpot {
+    /// From the settings: the position (top left, top right, bottom left, bottom right,
+    /// hidden), the two offsets and the size in percent.
+    pub fn from_settings(position: u32, offset: [f64; 2], percent: f64) -> Self {
+        Self {
+            shown: position < 4,
+            right: matches!(position, 1 | 3),
+            bottom: matches!(position, 2 | 3),
+            offset: offset.map(|v| v.clamp(0.0, HUD_OFFSET_MAX) as f32),
+            scale: (percent.clamp(HUD_SIZE.0, HUD_SIZE.1) / 100.0) as f32,
+        }
+    }
+
+    /// Where a box of `size` (already scaled) goes when its corner has room at `at`: moved by
+    /// the offset, and kept on a screen of `gui` GUI pixels.
+    pub fn moved(&self, at: [f32; 2], size: [f32; 2], gui: [f32; 2]) -> [f32; 2] {
+        let inward = |at: f32, by: f32, far: bool, size: f32, gui: f32| {
+            (if far { at - by } else { at + by }).min(gui - size).max(0.0)
+        };
+        [
+            inward(at[0], self.offset[0], self.right, size[0], gui[0]),
+            inward(at[1], self.offset[1], self.bottom, size[1], gui[1]),
+        ]
+    }
 }
 
 /// The sound waves of the speaker icon: line segments in icon units, around (0, 0), y up.
@@ -268,6 +319,7 @@ mod tests {
         match d {
             Draw::Fill { rect, .. } => vec![[rect[0], rect[1]], [rect[0] + rect[2], rect[1] + rect[3]]],
             Draw::Quad { points, .. } => points.to_vec(),
+            Draw::Face { at, size, .. } => vec![*at, [at[0] + size, at[1] + size]],
             Draw::Label { .. } => vec![],
         }
     }
@@ -380,17 +432,48 @@ mod tests {
     }
 
     #[test]
-    fn translate_moves_every_kind_of_draw() {
-        let moved = translate(
+    fn transform_moves_and_scales_every_kind_of_draw() {
+        let id = Uuid([7; 16]);
+        let moved = transform(
             vec![
                 Draw::Fill { rect: [1.0, 2.0, 3.0, 4.0], argb: 1 },
                 Draw::Quad { points: [[0.0, 0.0]; 4], argb: 2 },
                 Draw::Label { text: "a".into(), at: [5.0, 6.0], rgb: 3 },
+                Draw::Face { id, at: [1.0, 1.0], size: 8.0 },
             ],
             [10.0, 20.0],
+            2.0,
         );
-        assert_eq!(moved[0], Draw::Fill { rect: [11.0, 22.0, 3.0, 4.0], argb: 1 });
+        assert_eq!(moved[0], Draw::Fill { rect: [12.0, 24.0, 6.0, 8.0], argb: 1 });
         assert_eq!(moved[1], Draw::Quad { points: [[10.0, 20.0]; 4], argb: 2 });
-        assert_eq!(moved[2], Draw::Label { text: "a".into(), at: [15.0, 26.0], rgb: 3 });
+        assert_eq!(moved[2], Draw::Label { text: "a".into(), at: [20.0, 32.0], rgb: 3 });
+        assert_eq!(moved[3], Draw::Face { id, at: [12.0, 22.0], size: 16.0 });
+    }
+
+    #[test]
+    fn hud_spots_move_inward_from_their_corner_and_stay_on_screen() {
+        let gui = [427.0, 240.0];
+        let size = [100.0, 40.0];
+        // Each corner, 2 px from the edges, moved by (30, 10) towards the middle.
+        let corners = [
+            ([2.0, 2.0], [32.0, 12.0]),
+            ([325.0, 2.0], [295.0, 12.0]),
+            ([2.0, 198.0], [32.0, 188.0]),
+            ([325.0, 198.0], [295.0, 188.0]),
+        ];
+        for (i, (at, want)) in corners.into_iter().enumerate() {
+            let spot = HudSpot::from_settings(i as u32, [30.0, 10.0], 100.0);
+            assert!(spot.shown);
+            assert_eq!(spot.moved(at, size, gui), want, "corner {i}");
+            // The default leaves it where the game put it.
+            assert_eq!(HudSpot::from_settings(i as u32, [0.0; 2], 100.0).moved(at, size, gui), at);
+            // Too far for this window: still whole on the screen.
+            let [x, y] = HudSpot::from_settings(i as u32, [400.0, 400.0], 100.0).moved(at, size, gui);
+            assert!(x >= 0.0 && y >= 0.0 && x + size[0] <= gui[0] && y + size[1] <= gui[1], "corner {i}: {x} {y}");
+        }
+        assert!(!HudSpot::from_settings(4, [0.0; 2], 100.0).shown);
+        // Values a hand-edited settings file could hold.
+        let odd = HudSpot::from_settings(0, [-5.0, 9999.0], 0.0);
+        assert_eq!((odd.offset, odd.scale), ([0.0, 400.0], 0.5));
     }
 }

@@ -2,7 +2,7 @@
 
 # Earshot (Horizon mod)
 
-Proximity voice chat for [Horizon](https://playhorizon.dev/), the Rust rewrite of Minecraft: Java Edition 26.3.
+Proximity voice chat for [Horizon](https://playhorizon.dev/), the Rust rewrite of Minecraft: Java Edition 26.4.1.
 Talk to the players near you on servers that run **Simple Voice Chat** or **Plasmo Voice**: with Java players using
 those mods, and with other Horizon players using Earshot.
 
@@ -29,7 +29,8 @@ those mods, and with other Horizon players using Earshot.
 - **Whisper** (Mouse 5, held): talk so only players close by hear you (the server sets how close). Simple Voice Chat
   servers only: Plasmo Voice has no whisper, so there the key does nothing.
 - **Voice groups**: create one (normal, open or isolated, with an optional password), join one with a click, leave it. Group members hear each
-  other at any distance, and a panel in the top-left corner lists them, lighting up whoever is talking. A **group volume**,
+  other at any distance, and a panel in the top-left corner lists them, lighting up whoever is talking. The group list shows each group's
+  members by their faces, with their names when you point at it. A **group volume**,
   and a short **chime** when someone joins or leaves your group (Earshot's own sound; it can be turned off).
 - **Group invites** show in chat in Earshot's own words, with the server's join link still clickable.
 - **Noise reduction**, **per-player volume**, **mute** and **deafen**.
@@ -52,7 +53,8 @@ those mods, and with other Horizon players using Earshot.
 | **N** | Deafen |
 
 Rebind them in Options > Controls. Options > Mods > Earshot > **Config** has a **Voice chat** switch and a **Debug info**
-switch for connection details.
+switch for connection details, and places the HUD: the **group panel** and the **microphone icon** each have a position (any
+corner, or hidden), a distance from that corner and a size.
 
 ## Works with
 

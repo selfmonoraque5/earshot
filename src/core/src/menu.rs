@@ -81,10 +81,22 @@ pub struct MenuModel {
     pub group: Option<String>,
     /// Its members: id, name, talking now.
     pub group_members: Vec<(Uuid, String, bool)>,
-    /// The server's groups: id, name, has a password, members, it's ours.
-    pub groups: Vec<(Uuid, String, bool, usize, bool)>,
+    /// The server's groups.
+    pub groups: Vec<MenuGroup>,
     /// Why joining failed (wrong password).
     pub group_problem: Option<String>,
+}
+
+/// One of the server's groups, as the list shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MenuGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub has_password: bool,
+    /// Who's in it: id, name.
+    pub members: Vec<(Uuid, String)>,
+    /// It's the one we're in.
+    pub ours: bool,
 }
 
 /// The menu's screens.
@@ -125,6 +137,12 @@ const GAP: f32 = 4.0;
 const PAD: f32 = 10.0;
 const TITLE_H: f32 = 18.0;
 const TEXT_H: f32 = 8.0;
+/// A member's face on a group's row, the gap after it, and the most a row shows.
+const FACE: f32 = 12.0;
+const FACE_GAP: f32 = 2.0;
+const ROW_FACES: usize = 6;
+/// The most names a group's tooltip lists; the rest are counted.
+const TOOLTIP_NAMES: usize = 12;
 
 const BG: u32 = 0xF016_161D;
 const TITLE_BG: u32 = 0xFF24_2430;
@@ -218,11 +236,13 @@ struct Widget {
     lock: bool,
     /// A coloured initial at the left end (group members), from this player's id.
     avatar: Option<Uuid>,
+    /// Faces at the right end (a group's members), as many as fit.
+    faces: Vec<Uuid>,
 }
 
 impl Widget {
     fn new(id: Id, kind: Kind, label: impl Into<String>) -> Self {
-        Self { id, rect: [0.0; 4], kind, label: label.into(), on: false, alert: false, lock: false, avatar: None }
+        Self { id, rect: [0.0; 4], kind, label: label.into(), on: false, alert: false, lock: false, avatar: None, faces: Vec::new() }
     }
 
     fn on(mut self, on: bool) -> Self {
@@ -341,7 +361,7 @@ impl Menu {
     /// The screen shown: a create or password screen gives way to the group once we're in one,
     /// and a password screen to the list once its group is gone.
     pub fn page(&self, m: &MenuModel) -> Page {
-        self.group_page(m.group.is_some(), |id| m.groups.iter().any(|g| g.0 == id))
+        self.group_page(m.group.is_some(), |id| m.groups.iter().any(|g| g.id == id))
     }
 
     fn group_page(&self, in_group: bool, group_exists: impl FnOnce(Uuid) -> bool) -> Page {
@@ -378,7 +398,7 @@ impl Menu {
             Page::Groups => m.group.clone().map(|g| format!("Group: {g}")).unwrap_or_else(|| "Groups".to_string()),
             Page::CreateGroup => "Create group".to_string(),
             Page::Password(id) => {
-                let name = m.groups.iter().find(|g| g.0 == id).map(|g| g.1.as_str()).unwrap_or("group");
+                let name = m.groups.iter().find(|g| g.id == id).map(|g| g.name.as_str()).unwrap_or("group");
                 format!("Join {name}")
             }
         };
@@ -481,14 +501,17 @@ impl Menu {
                 if let Some(p) = &m.group_problem {
                     b.text(format!("Couldn't join: {p}"), RED_TEXT);
                 }
-                let others: Vec<_> = m.groups.iter().filter(|g| !g.4).collect();
+                let others: Vec<_> = m.groups.iter().filter(|g| !g.ours).collect();
                 if others.is_empty() {
                     b.text("No groups yet", GREY);
                 }
                 b.list(gui[1], 2, self.list_page, others.len(), |b, i| {
-                    let (id, name, has_password, members, _) = others[i];
-                    let mut w = Widget::new(Id::Group(*id), Kind::Button, format!("{name} ({members})"));
-                    w.lock = *has_password;
+                    let g = others[i];
+                    // Its members' faces say how many there are; an empty group has none to show.
+                    let label = if g.members.is_empty() { format!("{} (0)", g.name) } else { g.name.clone() };
+                    let mut w = Widget::new(Id::Group(g.id), Kind::Button, label);
+                    w.lock = g.has_password;
+                    w.faces = g.members.iter().map(|m| m.0).collect();
                     b.row(vec![w]);
                 });
                 b.row(vec![Widget::new(Id::Go(Page::CreateGroup), Kind::Button, "Create group")]);
@@ -590,6 +613,9 @@ impl Menu {
                         _ => BUTTON,
                     };
                     out.push(Draw::Fill { rect: w.rect, argb });
+                    if matches!(w.id, Id::Group(_)) {
+                        push_group_row(&mut out, w, text_width);
+                    }
                     if w.lock {
                         out.extend(lock_icon([w.rect[0] + w.rect[2] - 12.0, w.rect[1] + (ROW_H - 9.0) / 2.0], 0xFFE0C060));
                     }
@@ -613,9 +639,29 @@ impl Menu {
                     out.push(Draw::Fill { rect: [kx, w.rect[1], 4.0, w.rect[3]], argb: if hover { 0xFFFFFFFF } else { KNOB } });
                 }
             }
-            push_label(&mut out, w, text_width);
+            if !matches!(w.id, Id::Group(_)) {
+                push_label(&mut out, w, text_width);
+            }
         }
         out
+    }
+
+    /// The tooltip under the mouse: over a group in the list, its members' names.
+    pub fn tooltip(&self, m: &MenuModel, gui: [f32; 2], mouse: [f32; 2]) -> Option<Vec<String>> {
+        let l = self.layout(m, gui);
+        let id = l.widgets.iter().find(|w| inside(w.rect, mouse)).and_then(|w| match w.id {
+            Id::Group(id) => Some(id),
+            _ => None,
+        })?;
+        let members = &m.groups.iter().find(|g| g.id == id)?.members;
+        if members.is_empty() {
+            return None;
+        }
+        let mut lines: Vec<String> = members.iter().take(TOOLTIP_NAMES).map(|(_, name)| name.clone()).collect();
+        if members.len() > TOOLTIP_NAMES {
+            lines.push(format!("+{} more", members.len() - TOOLTIP_NAMES));
+        }
+        Some(lines)
     }
 
     /// A mouse button went down at `p` (GUI pixels). Returns what to do, if anything; moving
@@ -666,7 +712,7 @@ impl Menu {
                 _ => None,
             },
             Id::Group(g) => {
-                if m.groups.iter().any(|x| x.0 == g && x.2) {
+                if m.groups.iter().any(|x| x.id == g && x.has_password) {
                     // A password group: ask for it on its own screen.
                     self.go(Page::Password(g));
                     None
@@ -808,6 +854,29 @@ fn fit(text: &str, max: f32, text_width: &dyn Fn(&str) -> f32) -> String {
     chars.into_iter().collect::<String>() + "…"
 }
 
+/// A group's row: its name at the left, its members' faces at the right (before the padlock),
+/// then `+N` for those that don't fit. A long name costs faces, down to one, before it is cut.
+fn push_group_row(out: &mut Vec<Draw>, w: &Widget, text_width: &dyn Fn(&str) -> f32) {
+    let left = w.rect[0] + 5.0;
+    let right = w.rect[0] + w.rect[2] - if w.lock { 16.0 } else { 4.0 };
+    let more = |shown: usize| (w.faces.len() > shown).then(|| format!("+{}", w.faces.len() - shown));
+    let faces_w = |shown: usize| shown as f32 * (FACE + FACE_GAP) + more(shown).map_or(0.0, |t| text_width(&t) + FACE_GAP);
+    let name_w = text_width(&w.label) + 4.0;
+    let most = w.faces.len().min(ROW_FACES);
+    let shown = (1..=most).rev().find(|n| left + name_w + faces_w(*n) <= right).unwrap_or(most.min(1));
+
+    let mut x = right - faces_w(shown);
+    let text_y = w.rect[1] + (w.rect[3] - TEXT_H) / 2.0;
+    out.push(Draw::Label { text: fit(&w.label, x - 4.0 - left, text_width), at: [left, text_y], rgb: WHITE });
+    for id in &w.faces[..shown] {
+        out.push(Draw::Face { id: *id, at: [x, w.rect[1] + (w.rect[3] - FACE) / 2.0], size: FACE });
+        x += FACE + FACE_GAP;
+    }
+    if let Some(text) = more(shown) {
+        out.push(Draw::Label { text, at: [x, text_y], rgb: GREY });
+    }
+}
+
 /// A button's or slider's label, centred and shortened to fit.
 fn push_label(out: &mut Vec<Draw>, w: &Widget, text_width: &dyn Fn(&str) -> f32) {
     let room = if w.lock { w.rect[2] - 24.0 } else { w.rect[2] - 8.0 };
@@ -895,6 +964,11 @@ mod tests {
         s.chars().count() as f32 * 6.0
     }
 
+    fn group(id: u8, name: &str, has_password: bool, members: u8) -> MenuGroup {
+        let members = (0..members).map(|i| (Uuid([100 + i; 16]), format!("Member{i}"))).collect();
+        MenuGroup { id: Uuid([id; 16]), name: name.into(), has_password, members, ours: false }
+    }
+
     fn model() -> MenuModel {
         MenuModel {
             status: "Connected".into(),
@@ -908,7 +982,7 @@ mod tests {
             microphone: "system default".into(),
             speakers: "system default".into(),
             players: vec![(Uuid([1; 16]), "Alice".into(), 1.0, true), (Uuid([2; 16]), "Bob".into(), 0.5, false)],
-            groups: vec![(Uuid([8; 16]), "Open".into(), false, 1, false), (Uuid([9; 16]), "Secret".into(), true, 3, false)],
+            groups: vec![group(8, "Open", false, 1), group(9, "Secret", true, 3)],
             ..MenuModel::default()
         }
     }
@@ -916,7 +990,7 @@ mod tests {
     fn in_group() -> MenuModel {
         let mut m = model();
         m.group = Some("Open".into());
-        m.groups[0].4 = true;
+        m.groups[0].ours = true;
         m.group_members = vec![(Uuid([1; 16]), "Alice".into(), true), (Uuid([3; 16]), "Carol".into(), false)];
         m
     }
@@ -1080,7 +1154,7 @@ mod tests {
     #[test]
     fn later_groups_and_players_are_selectable() {
         let mut m = model();
-        m.groups = (1..=9).map(|i| (Uuid([i; 16]), format!("Group {i}"), false, 1, false)).collect();
+        m.groups = (1..=9).map(|i| group(i, &format!("Group {i}"), false, 1)).collect();
         m.players = (1..=9).map(|i| (Uuid([i; 16]), format!("Player {i}"), 1.0, false)).collect();
         let last = Uuid([9; 16]);
         let mut menu = Menu::new();
@@ -1212,11 +1286,93 @@ mod tests {
         assert_eq!(click(&mut menu, &m, Id::Leave), Some(MenuAction::LeaveGroup));
     }
 
+    /// A group's row on the Groups screen: its rectangle and what is drawn on it.
+    fn group_row(g: MenuGroup) -> ([f32; 4], Vec<Draw>) {
+        let mut m = model();
+        let id = Id::Group(g.id);
+        m.groups = vec![g];
+        let mut menu = Menu::new();
+        menu.go(Page::Groups);
+        let r = menu.layout(&m, GUI).widgets.into_iter().find(|w| w.id == id).unwrap().rect;
+        let draws = menu.draw(&m, GUI, [0.0; 2], &width);
+        let on_row = |d: &Draw| match d {
+            Draw::Label { at, .. } | Draw::Face { at, .. } => inside(r, *at),
+            _ => false,
+        };
+        (r, draws.into_iter().filter(on_row).collect())
+    }
+
+    fn faces(d: &[Draw]) -> Vec<Uuid> {
+        d.iter().filter_map(|x| if let Draw::Face { id, .. } = x { Some(*id) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_group_shows_its_members_faces_and_counts_the_rest() {
+        let (_, d) = group_row(group(8, "Raid", false, 3));
+        assert_eq!(faces(&d), [Uuid([100; 16]), Uuid([101; 16]), Uuid([102; 16])]);
+        assert_eq!(texts(&d), ["Raid"], "nobody left to count");
+
+        let (_, d) = group_row(group(8, "Raid", false, 10));
+        assert_eq!(faces(&d).len(), ROW_FACES);
+        assert_eq!(texts(&d), ["Raid", "+4"]);
+
+        // An empty group (a permanent one) has no faces.
+        let (_, d) = group_row(group(8, "Raid", false, 0));
+        assert!(faces(&d).is_empty());
+        assert_eq!(texts(&d), ["Raid (0)"]);
+        // Its name starts where the others' do.
+        let (r, d) = group_row(group(8, "Raid", false, 0));
+        assert!(matches!(&d[0], Draw::Label { at, .. } if at[0] == r[0] + 5.0), "{:?}", d[0]);
+    }
+
+    #[test]
+    fn a_group_row_never_overlaps_whatever_its_name_and_size() {
+        for len in [1, 8, 16, 24, 40] {
+            for members in [1, 2, 6, 7, 60] {
+                for lock in [false, true] {
+                    let (r, d) = group_row(group(8, &"W".repeat(len), lock, members));
+                    let mut end = r[0];
+                    for x in &d {
+                        let (at, w) = match x {
+                            Draw::Label { text, at, .. } => (at, width(text)),
+                            Draw::Face { at, size, .. } => (at, *size),
+                            _ => continue,
+                        };
+                        assert!(at[0] >= end, "{len} {members} {lock}: {x:?} starts before {end}");
+                        end = at[0] + w;
+                    }
+                    let limit = r[0] + r[2] - if lock { 12.0 } else { 0.0 };
+                    assert!(end <= limit, "{len} {members} {lock}: ends at {end}, past {limit}");
+                    let shown = faces(&d).len();
+                    assert!(shown >= 1);
+                    // Everyone is a face or counted.
+                    let counted = texts(&d).iter().find_map(|t| t.strip_prefix('+')?.parse::<usize>().ok()).unwrap_or(0);
+                    assert_eq!(shown + counted, members as usize);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hovering_a_group_names_its_members() {
+        let mut m = model();
+        m.groups = vec![group(8, "Raid", false, 2), group(9, "Big", true, 15), group(10, "Empty", false, 0)];
+        let mut menu = Menu::new();
+        menu.go(Page::Groups);
+        let tip = |id: u8| menu.tooltip(&m, GUI, at(&menu, &m, &Id::Group(Uuid([id; 16]))));
+        assert_eq!(tip(8).unwrap(), ["Member0", "Member1"]);
+        let big = tip(9).unwrap();
+        assert_eq!((big.len(), big.last().unwrap().as_str()), (TOOLTIP_NAMES + 1, "+3 more"));
+        assert_eq!(tip(10), None);
+        assert_eq!(menu.tooltip(&m, GUI, [0.0; 2]), None, "beside the menu");
+        assert_eq!(menu.tooltip(&m, GUI, at(&menu, &m, &Id::Go(Page::CreateGroup))), None, "another button");
+    }
+
     #[test]
     fn every_screen_fits_with_long_lists_and_small_windows() {
         let mut m = model();
         m.players = (0..30).map(|i| (Uuid([i; 16]), format!("Player{i}"), 1.0, false)).collect();
-        m.groups = (0..30).map(|i| (Uuid([i; 16]), format!("Group{i}"), i % 2 == 0, 2, false)).collect();
+        m.groups = (0..30).map(|i| group(i, &format!("Group{i}"), i % 2 == 0, 2)).collect();
         let mut g = in_group();
         g.group_members = (0..30).map(|i| (Uuid([i; 16]), format!("M{i}"), false)).collect();
         // 427 x 240 is the smallest GUI Minecraft gives (its minimum window at GUI scale 2).

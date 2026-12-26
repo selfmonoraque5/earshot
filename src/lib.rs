@@ -15,6 +15,7 @@ pub mod client;
 mod text_json;
 
 use client::ID;
+use earshot_core::ui::{HUD_OFFSET_MAX, HUD_SIZE};
 
 /// One font pixel of a name tag, in blocks.
 const TAG_UNIT: f32 = 0.025;
@@ -29,13 +30,31 @@ struct Earshot;
 
 #[mod_api::horizon_mod]
 impl Hooks for Earshot {
-    /// The keys, and the settings page's two switches (the voice menu holds the rest).
+    /// The keys, and the settings page: two switches and where the HUD goes (the voice menu holds
+    /// the rest).
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         for (id, _, key) in client::KEYS {
             r.register_key_mapping(KeyRegistration::new(id, key).label(&format!("{ID}.key.{id}")));
         }
         let _ = r.register_setting(SettingSpec::toggle(client::SETTING_VOICE, format!("{ID}.option.voice_chat"), true));
         let _ = r.register_setting(SettingSpec::toggle(client::SETTING_DEBUG, format!("{ID}.option.debug"), false));
+        let (small, big) = HUD_SIZE;
+        for hud in [client::HUD_PANEL, client::HUD_MIC] {
+            let positions = (0..client::HUD_POSITIONS).map(|i| format!("{ID}.option.position.{i}"));
+            let offset = |key: &str, label: &str| SettingSpec::range(key, format!("{ID}.option.{label}"), 0.0, HUD_OFFSET_MAX, 2.0, 0.0);
+            let settings = [
+                SettingSpec::choice(hud.position, format!("{ID}.option.position"), positions, hud.default as usize),
+                offset(hud.x, "offset_x"),
+                offset(hud.y, "offset_y"),
+                SettingSpec::range(hud.size, format!("{ID}.option.size"), small, big, 10.0, 100.0),
+            ];
+            for setting in settings {
+                let key = setting.key.clone();
+                if r.register_setting(setting).is_ok() {
+                    let _ = r.categorize_setting(&key, &format!("{ID}.category.{}", hud.category));
+                }
+            }
+        }
     }
 
     fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut SettingChangedEvent<'_>) {

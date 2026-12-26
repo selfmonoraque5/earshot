@@ -9,12 +9,12 @@ use std::collections::HashMap;
 
 use earshot_core::activation::{Mode, PttKey};
 use earshot_core::engine::{GroupInfo, Settings, Status, VoiceClient};
-use earshot_core::menu::{Menu, MenuAction, MenuKey, MenuModel};
+use earshot_core::menu::{Menu, MenuAction, MenuGroup, MenuKey, MenuModel};
 use earshot_core::plugin;
 use earshot_core::spatial::Listener;
-use earshot_core::ui::{self, Draw, MicState};
+use earshot_core::ui::{self, Draw, HudSpot, MicState};
 use earshot_core::wire::Uuid;
-use mod_api::{ClientHost, ConfigPath, Corner, Corners, DrawContext, Host, Identifier, SendPacketError, ServerboundPlayPacket};
+use mod_api::{ClientHost, ConfigPath, Corner, Corners, DrawContext, GuiDraw, Host, Identifier, SendPacketError, ServerboundPlayPacket};
 
 pub const ID: &str = "earshot";
 
@@ -27,9 +27,45 @@ pub const KEY_MUTE: (&str, &str, &str) = ("mute", "Mute microphone", "key.keyboa
 pub const KEY_DEAFEN: (&str, &str, &str) = ("deafen", "Deafen", "key.keyboard.n");
 pub const KEYS: [(&str, &str, &str); 5] = [KEY_MENU, KEY_PTT, KEY_WHISPER, KEY_MUTE, KEY_DEAFEN];
 
-/// The settings page's two switches (the menu holds the rest).
+/// The settings page's two switches (the menu holds the rest of the voice settings).
 pub const SETTING_VOICE: &str = "voice_chat";
 pub const SETTING_DEBUG: &str = "debug";
+
+/// The settings that place one part of the HUD.
+pub struct HudKeys {
+    /// The heading they're under.
+    pub category: &'static str,
+    /// Top left, top right, bottom left, bottom right, hidden.
+    pub position: &'static str,
+    pub x: &'static str,
+    pub y: &'static str,
+    /// In percent.
+    pub size: &'static str,
+    /// The position unless the player chose one.
+    pub default: u32,
+}
+
+pub const HUD_PANEL: HudKeys =
+    HudKeys { category: "panel", position: "panel_position", x: "panel_x", y: "panel_y", size: "panel_size", default: 0 };
+pub const HUD_MIC: HudKeys =
+    HudKeys { category: "mic", position: "mic_position", x: "mic_x", y: "mic_y", size: "mic_size", default: 2 };
+/// How many positions there are to choose from.
+pub const HUD_POSITIONS: u32 = 5;
+
+impl HudKeys {
+    fn holds(&self, key: &str) -> bool {
+        [self.position, self.x, self.y, self.size].contains(&key)
+    }
+
+    fn read(&self, host: &dyn ClientHost) -> HudSpot {
+        let number = |key: &str, default: f64| host.setting_f64(key).unwrap_or(default);
+        HudSpot::from_settings(
+            host.setting_choice(self.position).unwrap_or(self.default),
+            [number(self.x, 0.0), number(self.y, 0.0)],
+            number(self.size, 100.0),
+        )
+    }
+}
 
 /// Players farther than this aren't listed in the menu (SVC's default voice distance).
 const MENU_PLAYER_RANGE: f64 = 48.0;
@@ -60,6 +96,9 @@ struct State {
     volumes: HashMap<Uuid, f32>,
     /// Show the diagnostics (frame counters, UDP, devices). Off unless switched on.
     debug: bool,
+    /// Where the HUD's two parts go (Options > Mods > Earshot).
+    panel_spot: HudSpot,
+    mic_spot: HudSpot,
     /// The settings file's other lines, as read.
     file: HashMap<String, String>,
     /// The players the voice server told of, by entity id, for the name tag icons.
@@ -159,6 +198,8 @@ fn load(host: &dyn ClientHost) -> State {
         menu: Menu::new(),
         volumes,
         debug,
+        panel_spot: HUD_PANEL.read(host),
+        mic_spot: HUD_MIC.read(host),
         file,
         entities: HashMap::new(),
         close_menu: false,
@@ -487,6 +528,8 @@ pub fn page_changed(host: &dyn ClientHost, key: &str) {
             s.client.set_disabled(s.disabled);
         }
         SETTING_DEBUG => s.debug = host.setting_bool(SETTING_DEBUG).unwrap_or(false),
+        _ if HUD_PANEL.holds(key) => s.panel_spot = HUD_PANEL.read(host),
+        _ if HUD_MIC.holds(key) => s.mic_spot = HUD_MIC.read(host),
         _ => {}
     });
 }
@@ -521,12 +564,26 @@ fn width(host: &dyn ClientHost, text: &str) -> f32 {
     host.text_width(&mod_api::Text::literal(text)).map_or(text.len() as f32 * 6.0, |w| w as f32)
 }
 
-fn paint(draw: &mut dyn DrawContext, draws: &[Draw]) {
+/// Paints `draws`, text at `scale` (`ui::transform` has scaled the rest).
+fn paint(draw: &mut dyn DrawContext, draws: &[Draw], scale: f32) {
     for d in draws {
         match d {
             Draw::Fill { rect, argb } => draw.fill(*rect, *argb),
             Draw::Quad { points, argb } => draw.quad(*points, *argb),
-            Draw::Label { text, at, rgb } => draw.text(text, *at, 0xFF00_0000 | rgb, true),
+            Draw::Label { text, at, rgb } => draw.text_scaled(text, *at, 0xFF00_0000 | rgb, true, scale),
+            Draw::Face { id, at, size } => {
+                let face = GuiDraw::PlayerFace {
+                    uuid: u128::from_be_bytes(id.0),
+                    x: at[0].round() as i32,
+                    y: at[1].round() as i32,
+                    size: size.round() as i32,
+                    hat: true,
+                    flip: false,
+                    color: 0xFFFF_FFFF,
+                };
+                // Only a text can be refused.
+                let _ = draw.gui_paint(&[face]);
+            }
         }
     }
 }
@@ -545,41 +602,66 @@ fn mic_state(s: &Status) -> MicState {
     }
 }
 
-/// The HUD: the microphone icon bottom left, a line while connecting, and in a voice
-/// group the group panel top left (its members, who's talking lit up).
+/// Paints a part of the HUD, `size` big with its top-left at (0, 0), where `spot` says.
+fn paint_at(draw: &mut dyn DrawContext, corners: &mut Corners, spot: HudSpot, size: [f32; 2], draws: Vec<Draw>) {
+    let corner = match (spot.bottom, spot.right) {
+        (false, false) => Corner::TopLeft,
+        (false, true) => Corner::TopRight,
+        (true, false) => Corner::BottomLeft,
+        (true, true) => Corner::BottomRight,
+    };
+    let size = size.map(|v| v * spot.scale);
+    let (x, y) = corners.place(corner, size[0], size[1]);
+    let at = spot.moved([x, y], size, draw.size());
+    paint(draw, &ui::transform(draws, at, spot.scale), spot.scale);
+}
+
+/// The HUD: the microphone icon (bottom left unless moved), a line while connecting, and in a
+/// voice group the group panel (top left unless moved: its members, who's talking lit up).
 pub fn hud(host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners) {
-    let Some(status) = with_existing(|s| s.client.status()) else { return };
+    let Some((status, panel_spot, mic_spot)) = with_existing(|s| (s.client.status(), s.panel_spot, s.mic_spot)) else { return };
     if status.connection == "no voice server" {
         return;
     }
     if !status.connected {
         let text = format!("Voice: {}", status.connection);
         let w = width(host, &text) + 8.0;
-        let (x, y) = corners.place(Corner::TopLeft, w, 13.0);
-        draw.fill([x, y, w, 13.0], 0x7800_0000);
-        draw.text(&text, [x + 4.0, y + 3.0], 0xFFFF_AA55, true);
+        // Where the group panel goes. Without one, still top left: it says why there's no voice.
+        let spot = if panel_spot.shown { panel_spot } else { HudSpot::from_settings(0, [0.0; 2], 100.0) };
+        let draws = vec![
+            Draw::Fill { rect: [0.0, 0.0, w, 13.0], argb: 0x7800_0000 },
+            Draw::Label { text, at: [4.0, 3.0], rgb: 0xFF_AA55 },
+        ];
+        paint_at(draw, corners, spot, [w, 13.0], draws);
         return;
     }
-    let state = mic_state(&status);
+    if mic_spot.shown {
+        mic(host, draw, corners, &status, mic_spot);
+    }
+    if panel_spot.shown {
+        group_panel(host, draw, corners, &status, panel_spot);
+    }
+}
+
+/// The microphone, the crossed-out speaker beside it while deafened, and the group's name.
+fn mic(host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners, status: &Status, spot: HudSpot) {
     let icons = if status.deafened { 2.0 } else { 1.0 };
     let group = status.my_group.as_ref().map(|g| format!("Group: {}", g.name));
     let text_w = group.as_ref().map(|t| width(host, t) + 8.0).unwrap_or(0.0);
-    let (x, y) = corners.place(Corner::BottomLeft, 22.0 * icons + text_w, 20.0);
-    let mut draws = ui::mic_icon([x + 2.0, y + 2.0], state);
+    let mut draws = ui::mic_icon([2.0, 2.0], mic_state(status));
     if status.deafened {
-        draws.extend(ui::deafened_icon([x + 24.0, y + 2.0]));
+        draws.extend(ui::deafened_icon([24.0, 2.0]));
     }
-    paint(draw, &draws);
     if let Some(text) = group {
-        let tx = x + 22.0 * icons + 2.0;
-        draw.fill([tx - 2.0, y, text_w, 20.0], 0x7800_0000);
-        draw.text(&text, [tx + 2.0, y + 6.0], 0xFF7C_E38B, true);
+        let x = 22.0 * icons;
+        draws.push(Draw::Fill { rect: [x, 0.0, text_w, 20.0], argb: 0x7800_0000 });
+        draws.push(Draw::Label { text, at: [x + 4.0, 6.0], rgb: 0x7C_E38B });
     }
-    group_panel(host, draw, corners, &status);
+    paint_at(draw, corners, spot, [22.0 * icons + text_w, 20.0], draws);
 }
 
-/// In a voice group: its members top left, those talking now lit up with a speaker.
-fn group_panel(host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners, status: &Status) {
+/// In a voice group: its members, those talking now lit up with a speaker.
+fn group_panel(host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut Corners, status: &Status, spot: HudSpot) {
     let Some(group) = &status.my_group else { return };
     let members: Vec<ui::PanelMember> = group
         .members
@@ -592,8 +674,7 @@ fn group_panel(host: &dyn ClientHost, draw: &mut dyn DrawContext, corners: &mut 
         })
         .collect();
     let (size, draws) = ui::group_panel(&group.name, &members, &|t| width(host, t));
-    let (x, y) = corners.place(Corner::TopLeft, size[0], size[1]);
-    paint(draw, &ui::translate(draws, [x, y]));
+    paint_at(draw, corners, spot, size, draws);
 }
 
 /// The icon beside player `entity`'s name tag: a green speaker while they talk, a red one
@@ -706,7 +787,13 @@ fn model(host: &dyn ClientHost, s: &State) -> MenuModel {
             .groups
             .iter()
             // A group that isn't normal says its type: "Raid (open)".
-            .map(|g| (g.id, group_label(g), g.has_password, g.members.len(), status.my_group.as_ref().is_some_and(|m| m.id == g.id)))
+            .map(|g| MenuGroup {
+                id: g.id,
+                name: group_label(g),
+                has_password: g.has_password,
+                members: g.members.clone(),
+                ours: status.my_group.as_ref().is_some_and(|m| m.id == g.id),
+            })
             .collect(),
         group_members: status
             .my_group
@@ -839,11 +926,15 @@ fn gui(draw_size: Option<[f32; 2]>, screen_rect: [f32; 4]) -> [f32; 2] {
 /// Draws the menu.
 pub fn screen_render(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2]) {
     let size = draw.size();
-    let draws = with_state(host, |s| {
+    let (draws, tooltip) = with_state(host, |s| {
         let m = model(host, s);
-        s.menu.draw(&m, size, mouse, &|t: &str| width(host, t))
+        (s.menu.draw(&m, size, mouse, &|t: &str| width(host, t)), s.menu.tooltip(&m, size, mouse))
     });
-    paint(draw, &draws);
+    paint(draw, &draws, 1.0);
+    if let Some(names) = tooltip {
+        let lines: Vec<_> = names.into_iter().map(mod_api::Text::literal).collect();
+        let _ = draw.gui_tooltip(&lines, mouse);
+    }
 }
 
 /// A click in the menu: whether it was the menu's.
@@ -1003,6 +1094,7 @@ mod tests {
     struct SettingsHost {
         voice: Cell<bool>,
         debug: Cell<bool>,
+        panel: Cell<(u32, f64)>,
     }
 
     impl Host for SettingsHost {}
@@ -1029,11 +1121,19 @@ mod tests {
                 _ => None,
             }
         }
+
+        fn setting_choice(&self, key: &str) -> Option<u32> {
+            (key == HUD_PANEL.position).then_some(self.panel.get().0)
+        }
+
+        fn setting_f64(&self, key: &str) -> Option<f64> {
+            (key == HUD_PANEL.x).then_some(self.panel.get().1)
+        }
     }
 
     #[test]
     fn the_menu_and_mod_config_share_the_saved_voice_switch() {
-        let host = SettingsHost { voice: Cell::new(true), debug: Cell::new(false) };
+        let host = SettingsHost { voice: Cell::new(true), debug: Cell::new(false), panel: Cell::new((0, 0.0)) };
         let mut state = load(&host);
         assert!(!state.client.status().disabled);
         apply(&host, &mut state, MenuAction::ToggleVoiceChat);
@@ -1053,6 +1153,27 @@ mod tests {
         host.voice.set(true);
         page_changed(&host, SETTING_VOICE);
         assert_eq!(with_existing(|s| s.client.status().disabled), Some(false));
+        STATE.with(|slot| slot.borrow_mut().take());
+    }
+
+    #[test]
+    fn the_hud_settings_move_only_their_part() {
+        let host = SettingsHost { voice: Cell::new(true), debug: Cell::new(false), panel: Cell::new((0, 0.0)) };
+        let state = load(&host);
+        // Unset: the panel top left, the microphone bottom left, as before 2.2.0.
+        let (panel, mic) = (state.panel_spot, state.mic_spot);
+        assert_eq!(panel, HudSpot { shown: true, right: false, bottom: false, offset: [0.0; 2], scale: 1.0 });
+        assert_eq!(mic, HudSpot { shown: true, right: false, bottom: true, offset: [0.0; 2], scale: 1.0 });
+        STATE.with(|slot| *slot.borrow_mut() = Some(state));
+
+        host.panel.set((3, 40.0));
+        page_changed(&host, HUD_PANEL.position);
+        let now = with_existing(|s| (s.panel_spot, s.mic_spot)).unwrap();
+        assert_eq!(now, (HudSpot { shown: true, right: true, bottom: true, offset: [40.0, 0.0], scale: 1.0 }, mic));
+
+        host.panel.set((HUD_POSITIONS - 1, 40.0));
+        page_changed(&host, HUD_PANEL.position);
+        assert_eq!(with_existing(|s| s.panel_spot.shown), Some(false), "the last choice hides it");
         STATE.with(|slot| slot.borrow_mut().take());
     }
 

@@ -5,5 +5,16 @@
   "earshot.key.mute": "Mute microphone",
   "earshot.key.deafen": "Deafen",
   "earshot.option.voice_chat": "Voice chat",
-  "earshot.option.debug": "Debug info"
+  "earshot.option.debug": "Debug info",
+  "earshot.category.panel": "Group panel",
+  "earshot.category.mic": "Microphone icon",
+  "earshot.option.position": "Position",
+  "earshot.option.position.0": "Top left",
+  "earshot.option.position.1": "Top right",
+  "earshot.option.position.2": "Bottom left",
+  "earshot.option.position.3": "Bottom right",
+  "earshot.option.position.4": "Hidden",
+  "earshot.option.offset_x": "Distance from the side",
+  "earshot.option.offset_y": "Distance from the top or bottom",
+  "earshot.option.size": "Size (%)"
 }
